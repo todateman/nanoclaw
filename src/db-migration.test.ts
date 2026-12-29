@@ -64,4 +64,72 @@ describe('database migrations', () => {
       process.chdir(repoRoot);
     }
   });
+
+  it('lets only task-bot register several chats in one folder', async () => {
+    const repoRoot = process.cwd();
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nanoclaw-db-test-'));
+
+    try {
+      process.chdir(tempDir);
+      fs.mkdirSync(path.join(tempDir, 'store'), { recursive: true });
+
+      const legacyDb = new Database(path.join(tempDir, 'store', 'messages.db'));
+      legacyDb.exec(`
+        CREATE TABLE registered_groups (
+          jid TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          folder TEXT NOT NULL UNIQUE,
+          trigger_pattern TEXT NOT NULL,
+          added_at TEXT NOT NULL,
+          container_config TEXT,
+          requires_trigger INTEGER DEFAULT 1
+        );
+        INSERT INTO registered_groups VALUES
+          ('dc:1', 'Task 1', 'task-bot', '@Andy', '2024-01-01T00:00:00.000Z', '{"modelOverride":"m"}', 0),
+          ('dc:main', 'Main', 'main', '@Andy', '2024-01-01T00:00:00.000Z', NULL, 0);
+      `);
+      legacyDb.close();
+
+      vi.resetModules();
+      const {
+        initDatabase,
+        getAllRegisteredGroups,
+        setRegisteredGroup,
+        _closeDatabase,
+      } = await import('./db.js');
+
+      initDatabase();
+      // A second start must leave the migrated table as it is
+      _closeDatabase();
+      initDatabase();
+
+      expect(getAllRegisteredGroups()['dc:1']).toMatchObject({
+        folder: 'task-bot',
+        containerConfig: { modelOverride: 'm' },
+        requiresTrigger: false,
+      });
+
+      const added = {
+        name: 'New',
+        trigger: '@Andy',
+        added_at: '2024-01-02T00:00:00.000Z',
+      };
+      setRegisteredGroup('dc:2', { ...added, folder: 'task-bot' });
+      setRegisteredGroup('dc:main2', {
+        ...added,
+        folder: 'main',
+        isMain: true,
+      });
+
+      expect(Object.keys(getAllRegisteredGroups()).sort()).toEqual([
+        'dc:1',
+        'dc:2',
+        'dc:main2',
+      ]);
+
+      _closeDatabase();
+    } finally {
+      process.chdir(repoRoot);
+    }
+  });
 });

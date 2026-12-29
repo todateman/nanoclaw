@@ -76,7 +76,7 @@ function createSchema(database: Database.Database): void {
     CREATE TABLE IF NOT EXISTS registered_groups (
       jid TEXT PRIMARY KEY,
       name TEXT NOT NULL,
-      folder TEXT NOT NULL UNIQUE,
+      folder TEXT NOT NULL,
       trigger_pattern TEXT NOT NULL,
       added_at TEXT NOT NULL,
       container_config TEXT,
@@ -126,6 +126,8 @@ function createSchema(database: Database.Database): void {
     /* column already exists */
   }
 
+  allowSharedTaskBotFolder(database);
+
   // Add channel and is_group columns if they don't exist (migration for existing DBs)
   try {
     database.exec(`ALTER TABLE chats ADD COLUMN channel TEXT`);
@@ -157,6 +159,44 @@ function createSchema(database: Database.Database): void {
   } catch {
     /* columns already exist */
   }
+}
+
+/**
+ * task-bot serves several channels from one folder; every other folder belongs
+ * to a single chat, so registering a new chat there replaces the old one.
+ * Older DBs declare folder UNIQUE, which SQLite can only drop by rebuilding.
+ */
+function allowSharedTaskBotFolder(database: Database.Database): void {
+  const indexes = database
+    .prepare('PRAGMA index_list(registered_groups)')
+    .all() as Array<{ origin: string }>;
+
+  database.transaction(() => {
+    // origin 'u' is the index behind a column-level UNIQUE constraint
+    if (indexes.some((index) => index.origin === 'u')) {
+      database.exec(`
+        CREATE TABLE registered_groups_new (
+          jid TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          folder TEXT NOT NULL,
+          trigger_pattern TEXT NOT NULL,
+          added_at TEXT NOT NULL,
+          container_config TEXT,
+          requires_trigger INTEGER DEFAULT 1,
+          is_main INTEGER DEFAULT 0
+        );
+        INSERT INTO registered_groups_new
+          SELECT jid, name, folder, trigger_pattern, added_at, container_config, requires_trigger, is_main
+          FROM registered_groups;
+        DROP TABLE registered_groups;
+        ALTER TABLE registered_groups_new RENAME TO registered_groups;
+      `);
+    }
+    database.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_registered_groups_folder
+        ON registered_groups(folder) WHERE folder != 'task-bot'
+    `);
+  })();
 }
 
 export function initDatabase(): void {
