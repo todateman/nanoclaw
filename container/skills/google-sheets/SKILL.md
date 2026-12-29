@@ -32,7 +32,7 @@ SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js get-all-tasks   # 全件�
 ### タスクの詳細
 
 ```bash
-SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js get-task T0001 T0002
+SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js get-task T0000 T0000
 ```
 
 進捗の本文を含むJSON配列を返す。`recordTo` がある場合はそのタスクに記録する。
@@ -42,7 +42,7 @@ SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js get-task T0001 T0002
 ### 進捗の追記（推奨）
 
 ```bash
-SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js update-progress T0001 "YYYY/MM/DD：進捗内容" ["新ステータス"]
+SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js update-progress T0000 "YYYY/MM/DD：進捗内容" ["新ステータス"]
 ```
 
 - タスクはIDで指定する。名前の一部でも指定できるが、1件に絞れないときはエラーになり候補が表示される
@@ -55,15 +55,15 @@ SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js update-progress T0001 "YYY
 ### ステータス更新
 
 ```bash
-SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js update-status T0001 "完了"
+SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js update-status T0000 "完了"
 ```
 
 ### 一括更新
 
 ```bash
 SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js batch-update '[
-  {"taskHint":"T0001","progress":"2026/03/07：組込完了","status":"完了"},
-  {"taskHint":"T0002","progress":"2026/01/31：カメラ設置完了"}
+  {"taskHint":"T0000","progress":"2026/03/07：組込完了","status":"完了"},
+  {"taskHint":"T0000","progress":"2026/01/31：カメラ設置完了"}
 ]'
 ```
 
