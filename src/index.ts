@@ -215,11 +215,41 @@ function registerGroup(jid: string, group: RegisteredGroup): void {
 }
 
 /**
+ * Align the stored modelOverride of task-bot groups with TASK_BOT_MODEL.
+ * Registration only happens once, so without this a later .env change would
+ * be shadowed by the value saved in the DB.
+ * @internal - exported for testing
+ */
+export function syncTaskBotModel(model: string = TASK_BOT_MODEL): void {
+  for (const [jid, group] of Object.entries(registeredGroups)) {
+    if (!isTaskBotGroup(group)) continue;
+
+    const previous = group.containerConfig?.modelOverride;
+    const next = model || undefined;
+    if (previous === next) continue;
+
+    const containerConfig = { ...group.containerConfig, modelOverride: next };
+    if (!next) delete containerConfig.modelOverride;
+
+    const updated = { ...group, containerConfig };
+    registeredGroups[jid] = updated;
+    setRegisteredGroup(jid, updated);
+    logger.info(
+      { jid, previous, next },
+      'Updated task-bot modelOverride from TASK_BOT_MODEL',
+    );
+  }
+}
+
+/**
  * Auto-register Discord channels listed in TASK_CHANNELS env var as task-bot group entries.
  * Each channel gets requiresTrigger=false so any message is forwarded to the agent.
  * The task-bot group's CLAUDE.md handles keyword detection and Sheets updates.
  */
 function autoRegisterTaskChannels(): void {
+  // Runs even when no channel is configured: task-bot may already be registered
+  syncTaskBotModel();
+
   if (TASK_CHANNELS.length === 0 && !REPORT_CHANNEL) return;
 
   const homeDir = process.env.HOME || os.homedir();

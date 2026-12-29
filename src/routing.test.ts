@@ -1,7 +1,15 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 
-import { _initTestDatabase, storeChatMetadata } from './db.js';
-import { getAvailableGroups, _setRegisteredGroups } from './index.js';
+import {
+  _initTestDatabase,
+  getAllRegisteredGroups,
+  storeChatMetadata,
+} from './db.js';
+import {
+  getAvailableGroups,
+  _setRegisteredGroups,
+  syncTaskBotModel,
+} from './index.js';
 
 beforeEach(() => {
   _initTestDatabase();
@@ -166,5 +174,56 @@ describe('getAvailableGroups', () => {
   it('returns empty array when no chats exist', () => {
     const groups = getAvailableGroups();
     expect(groups).toHaveLength(0);
+  });
+});
+
+// --- syncTaskBotModel ---
+
+describe('syncTaskBotModel', () => {
+  const mounts = [{ hostPath: '/tmp/x', containerPath: 'x', readonly: true }];
+
+  function group(folder: string, modelOverride?: string) {
+    return {
+      name: folder,
+      folder,
+      trigger: '@Andy',
+      added_at: '2024-01-01T00:00:00.000Z',
+      requiresTrigger: false,
+      containerConfig: {
+        additionalMounts: mounts,
+        ...(modelOverride ? { modelOverride } : {}),
+      },
+    };
+  }
+
+  it('replaces a stale override and keeps other settings', () => {
+    _setRegisteredGroups({ 'dc:1': group('task-bot', 'old-model') });
+
+    syncTaskBotModel('new-model');
+
+    const saved = getAllRegisteredGroups()['dc:1'];
+    expect(saved.containerConfig).toEqual({
+      additionalMounts: mounts,
+      modelOverride: 'new-model',
+    });
+    expect(saved.requiresTrigger).toBe(false);
+  });
+
+  it('removes the override when no model is configured', () => {
+    _setRegisteredGroups({ 'dc:1': group('task-bot', 'old-model') });
+
+    syncTaskBotModel('');
+
+    expect(getAllRegisteredGroups()['dc:1'].containerConfig).toEqual({
+      additionalMounts: mounts,
+    });
+  });
+
+  it('leaves other groups untouched', () => {
+    _setRegisteredGroups({ 'dc:2': group('other', 'old-model') });
+
+    syncTaskBotModel('new-model');
+
+    expect(getAllRegisteredGroups()['dc:2']).toBeUndefined();
   });
 });
