@@ -46,6 +46,39 @@ function normalizeText(value) {
     .replace(/\r\n?/g, '\n');
 }
 
+// A progress entry starts with "YYYY/MM/DD：" at the beginning of a line
+const DATED_LINE = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})\s*[：:]\s*(.*)$/;
+
+/**
+ * Append a progress note, writing each date only once: an entry with the same
+ * date as the latest one becomes a "  - " bullet beneath it.
+ */
+function appendProgress(existing, note) {
+  const dateKey = (m) => `${+m[1]}/${+m[2]}/${+m[3]}`;
+  const lines = existing ? existing.split('\n') : [];
+  let currentDate = null;
+  for (const line of lines) {
+    const m = line.match(DATED_LINE);
+    if (m) currentDate = dateKey(m);
+  }
+
+  let folding = false;
+  for (const line of note.split('\n')) {
+    const m = line.match(DATED_LINE);
+    if (m) {
+      folding = dateKey(m) === currentDate;
+      currentDate = dateKey(m);
+      lines.push(folding ? `  - ${m[4]}` : line);
+    } else if (folding && line) {
+      // Keep the entry's detail lines nested under its new bullet
+      lines.push((/^\s/.test(line) ? '  ' : '    ') + line);
+    } else {
+      lines.push(line);
+    }
+  }
+  return lines.join('\n');
+}
+
 function resolveSpreadsheetId() {
   if (SPREADSHEET_ID) return SPREADSHEET_ID;
   if (existsSync(SPREADSHEET_ID_FILE)) {
@@ -179,7 +212,8 @@ async function updateStatus(taskHint, newStatus) {
     range: `${SHEET_NAME}!G${match.matchRow}:I${match.matchRow}`,
     valueInputOption: 'USER_ENTERED',
     requestBody: {
-      values: [[newStatus, '', now]],
+      // null leaves the progress column (H) untouched; '' would erase it
+      values: [[newStatus, null, now]],
     },
   });
 
@@ -198,9 +232,7 @@ async function updateProgress(taskHint, progressNote, newStatus) {
   }
 
   const existingProgress = rows[match.matchRow - 2][COL_PROGRESS] || '';
-  const updatedProgress = existingProgress
-    ? `${existingProgress}\n${progressNote}`
-    : progressNote;
+  const updatedProgress = appendProgress(existingProgress, progressNote);
 
   const sheets = await getSheets();
   const tz = process.env.TZ || 'Asia/Tokyo';
@@ -262,9 +294,7 @@ async function batchUpdate(updatesJson) {
 
     const existingProgress = rows[match.matchRow - 2][COL_PROGRESS] || '';
     const updatedProgress = upd.progress
-      ? existingProgress
-        ? `${existingProgress}\n${normalizeText(upd.progress)}`
-        : normalizeText(upd.progress)
+      ? appendProgress(existingProgress, normalizeText(upd.progress))
       : existingProgress;
 
     if (upd.status) {
