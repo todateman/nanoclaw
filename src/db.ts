@@ -562,6 +562,16 @@ export function logTaskRun(log: TaskRunLog): void {
   );
 }
 
+export function getLastSuccessfulRunAt(taskId: string): string | undefined {
+  const row = db
+    .prepare(
+      `SELECT MAX(run_at) AS run_at FROM task_run_logs
+       WHERE task_id = ? AND status = 'success'`,
+    )
+    .get(taskId) as { run_at: string | null };
+  return row.run_at ?? undefined;
+}
+
 // --- Router state accessors ---
 
 export function getRouterState(key: string): string | undefined {

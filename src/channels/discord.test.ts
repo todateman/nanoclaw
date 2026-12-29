@@ -780,6 +780,43 @@ describe('DiscordChannel', () => {
     });
   });
 
+  // --- fetchHistory ---
+
+  describe('fetchHistory', () => {
+    it('returns user messages oldest first, with attachments and replies', async () => {
+      const channel = new DiscordChannel('test-token', createTestOpts());
+      await channel.connect();
+      mockChannelHistory([
+        createMessage({
+          messageId: 'reply',
+          content: '',
+          createdAt: new Date('2024-01-02T00:00:00.000Z'),
+          attachments: new Map([
+            ['a', { name: 'photo.png', contentType: 'image/png' }],
+          ]),
+          reference: { messageId: 'first' },
+        }),
+        createMessage({
+          messageId: 'first',
+          content: 'done',
+          createdAt: new Date('2024-01-01T00:00:00.000Z'),
+        }),
+        createMessage({ messageId: 'bot', isBot: true }),
+      ]);
+
+      const history = await channel.fetchHistory(
+        'dc:1234567890123456',
+        new Date('2023-12-31T00:00:00.000Z'),
+      );
+
+      expect(history.truncated).toBe(false);
+      expect(history.messages.map((m) => m.content)).toEqual([
+        'done',
+        '[Reply to Alice] [Image: photo.png]',
+      ]);
+    });
+  });
+
   // --- sendMessage ---
 
   describe('sendMessage', () => {

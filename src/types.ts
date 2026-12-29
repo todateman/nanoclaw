@@ -85,6 +85,13 @@ export interface TaskRunLog {
 
 // --- Channel abstraction ---
 
+export interface ChannelHistory {
+  channelName: string;
+  messages: { timestamp: string; sender_name: string; content: string }[];
+  // True when the fetch limit cut off the newest messages
+  truncated: boolean;
+}
+
 export interface Channel {
   name: string;
   connect(): Promise<void>;
@@ -96,6 +103,8 @@ export interface Channel {
   setTyping?(jid: string, isTyping: boolean): Promise<void>;
   // Optional: sync group/chat names from the platform.
   syncGroups?(force: boolean): Promise<void>;
+  // Optional: read a chat's past messages from the platform, oldest first.
+  fetchHistory?(jid: string, since: Date): Promise<ChannelHistory>;
 }
 
 // Callback type that channels use to deliver inbound messages

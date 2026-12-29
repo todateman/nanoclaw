@@ -73,6 +73,8 @@ export interface SchedulerDependencies {
     groupFolder: string,
   ) => void;
   sendMessage: (jid: string, text: string) => Promise<void>;
+  // Host-side preparation of data the task's agent will read
+  beforeTask?: (task: ScheduledTask) => Promise<void>;
 }
 
 async function runTask(
@@ -170,6 +172,8 @@ async function runTask(
   };
 
   try {
+    await deps.beforeTask?.(task);
+
     const output = await runContainerAgent(
       group,
       {

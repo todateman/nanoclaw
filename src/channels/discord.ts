@@ -12,6 +12,7 @@ import { logger } from '../logger.js';
 import { registerChannel, ChannelOpts } from './registry.js';
 import {
   Channel,
+  ChannelHistory,
   OnChatMetadata,
   OnInboundMessage,
   RegisteredGroup,
@@ -28,9 +29,37 @@ export interface DiscordChannelOpts {
 const DISCORD_EPOCH_MS = 1420070400000n;
 const BACKFILL_PAGE_SIZE = 100;
 const BACKFILL_MAX_PAGES = 3;
+const HISTORY_MAX_PAGES = 20;
 
 function snowflakeFromTimestamp(ms: number): string {
   return ((BigInt(ms) - DISCORD_EPOCH_MS) << 22n).toString();
+}
+
+function senderNameOf(message: Message): string {
+  return (
+    message.member?.displayName ||
+    message.author.displayName ||
+    message.author.username
+  );
+}
+
+/** Add placeholders so the agent knows something was sent. */
+function appendAttachments(message: Message, content: string): string {
+  if (message.attachments.size === 0) return content;
+
+  const descriptions = [...message.attachments.values()].map((att) => {
+    const contentType = att.contentType || '';
+    if (contentType.startsWith('image/')) {
+      return `[Image: ${att.name || 'image'}]`;
+    } else if (contentType.startsWith('video/')) {
+      return `[Video: ${att.name || 'video'}]`;
+    } else if (contentType.startsWith('audio/')) {
+      return `[Audio: ${att.name || 'audio'}]`;
+    } else {
+      return `[File: ${att.name || 'file'}]`;
+    }
+  });
+  return [content, ...descriptions].filter(Boolean).join('\n');
 }
 
 export class DiscordChannel implements Channel {
@@ -173,6 +202,54 @@ export class DiscordChannel implements Channel {
     }
   }
 
+  async fetchHistory(jid: string, since: Date): Promise<ChannelHistory> {
+    if (!this.client) throw new Error('Discord client not initialized');
+
+    const channel = await this.client.channels.fetch(jid.replace(/^dc:/, ''));
+    if (!channel || !('messages' in channel)) {
+      throw new Error('Discord channel not found or not text-based');
+    }
+    const textChannel = channel as TextChannel;
+
+    const messages: ChannelHistory['messages'] = [];
+    const senders = new Map<string, string>();
+    let after = snowflakeFromTimestamp(since.getTime());
+    let truncated = true;
+
+    for (let page = 0; page < HISTORY_MAX_PAGES; page++) {
+      const batch = await textChannel.messages.fetch({
+        after,
+        limit: BACKFILL_PAGE_SIZE,
+      });
+      const ordered = [...batch.values()].sort(
+        (a, b) => a.createdTimestamp - b.createdTimestamp,
+      );
+      for (const message of ordered) {
+        if (message.author.bot) continue;
+        let content = appendAttachments(message, message.content);
+        if (!content) continue; // system messages (joins, pins, ...)
+
+        const repliedTo = senders.get(message.reference?.messageId ?? '');
+        if (repliedTo) content = `[Reply to ${repliedTo}] ${content}`;
+
+        const senderName = senderNameOf(message);
+        senders.set(message.id, senderName);
+        messages.push({
+          timestamp: message.createdAt.toISOString(),
+          sender_name: senderName,
+          content,
+        });
+      }
+      if (batch.size < BACKFILL_PAGE_SIZE) {
+        truncated = false;
+        break;
+      }
+      after = ordered[ordered.length - 1].id;
+    }
+
+    return { channelName: textChannel.name, messages, truncated };
+  }
+
   private async handleMessage(message: Message): Promise<void> {
     // Ignore bot messages (including own)
     if (message.author.bot) return;
@@ -181,10 +258,7 @@ export class DiscordChannel implements Channel {
     const chatJid = `dc:${channelId}`;
     let content = message.content;
     const timestamp = message.createdAt.toISOString();
-    const senderName =
-      message.member?.displayName ||
-      message.author.displayName ||
-      message.author.username;
+    const senderName = senderNameOf(message);
     const sender = message.author.id;
     const msgId = message.id;
 
@@ -215,28 +289,7 @@ export class DiscordChannel implements Channel {
       }
     }
 
-    // Handle attachments — store placeholders so the agent knows something was sent
-    if (message.attachments.size > 0) {
-      const attachmentDescriptions = [...message.attachments.values()].map(
-        (att) => {
-          const contentType = att.contentType || '';
-          if (contentType.startsWith('image/')) {
-            return `[Image: ${att.name || 'image'}]`;
-          } else if (contentType.startsWith('video/')) {
-            return `[Video: ${att.name || 'video'}]`;
-          } else if (contentType.startsWith('audio/')) {
-            return `[Audio: ${att.name || 'audio'}]`;
-          } else {
-            return `[File: ${att.name || 'file'}]`;
-          }
-        },
-      );
-      if (content) {
-        content = `${content}\n${attachmentDescriptions.join('\n')}`;
-      } else {
-        content = attachmentDescriptions.join('\n');
-      }
-    }
+    content = appendAttachments(message, content);
 
     // Handle reply context — include who the user is replying to
     if (message.reference?.messageId) {

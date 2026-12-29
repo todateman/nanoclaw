@@ -49,6 +49,7 @@ import {
   updateTask,
   getLastMessageTime,
   getLastBotMessageTimestamp,
+  getLastSuccessfulRunAt,
   getMessagesSince,
   getNewMessages,
   getRouterState,
@@ -62,6 +63,7 @@ import {
 } from './db.js';
 import { GroupQueue } from './group-queue.js';
 import { resolveGroupFolderPath } from './group-folder.js';
+import { exportChannelHistory, historyWindowStart } from './history-export.js';
 import { startIpcWatcher } from './ipc.js';
 import {
   findChannel,
@@ -82,7 +84,12 @@ import {
 } from './sender-allowlist.js';
 import { startSessionCleanup } from './session-cleanup.js';
 import { startSchedulerLoop } from './task-scheduler.js';
-import { Channel, NewMessage, RegisteredGroup } from './types.js';
+import {
+  Channel,
+  NewMessage,
+  RegisteredGroup,
+  ScheduledTask,
+} from './types.js';
 import { logger } from './logger.js';
 
 // Re-export for backwards compatibility during refactor
@@ -419,6 +426,24 @@ function seedWeeklyReportTask(): void {
   );
 }
 
+const DAILY_SCAN_TASK_ID = 'daily-task-scan';
+
+/**
+ * Export the task channels' Discord history for the task scan to read.
+ */
+async function prepareTaskScan(task: ScheduledTask): Promise<void> {
+  if (task.id !== DAILY_SCAN_TASK_ID) return;
+
+  await exportChannelHistory({
+    jids: Object.entries(registeredGroups)
+      .filter(([, group]) => isTaskBotGroup(group))
+      .map(([jid]) => jid),
+    channels,
+    since: historyWindowStart(getLastSuccessfulRunAt(task.id)),
+    dir: path.join(GROUPS_DIR, 'discord_main', 'conversations'),
+  });
+}
+
 /**
  * Seed a daily task-scan job that reviews the day's Discord conversations
  * and reconciles them against the Google Sheets task list.
@@ -427,30 +452,31 @@ function seedWeeklyReportTask(): void {
 function seedDailyTaskScanTask(): void {
   if (!REPORT_CHANNEL) return;
 
-  const taskId = 'daily-task-scan';
+  const taskId = DAILY_SCAN_TASK_ID;
   const existing = getTaskById(taskId);
 
   const prompt = [
-    '過去7日間のDiscord会話を振り返り、タスク一覧を更新してください。',
+    'Discordの会話ログを振り返り、タスク一覧の記録漏れを補ってください。',
     '',
     '手順:',
     '1. get-all-tasks で現在の全タスク一覧（完了含む）を取得する',
-    '2. /workspace/extra/discord_conversations/ フォルダから過去7日間の会話ログを確認する:',
-    '   - まず `ls /workspace/extra/discord_conversations/ 2>/dev/null` でフォルダの存在・内容を確認する',
-    '   - フォルダが空の場合はこのステップをスキップして手順3へ進む',
-    '   - 存在する場合は7日以内のファイルを読んで会話内容を把握する',
-    '3. 以下を実行する:',
+    '2. /workspace/extra/discord_conversations/ の history-*.md をすべて読む',
+    '   - この実行の直前にDiscordから取得して書き出したログ（チャンネルごとに1ファイル、取得期間は冒頭に記載）',
+    '   - PCの停止中やメンテナンス中の投稿も含まれる',
+    '3. ログと各タスクの progress を照合し、記録されていないものだけを反映する:',
+    '   - 投稿の多くはリアルタイム処理で記録済み。言い回しが違っても同じ内容は追記しない',
+    '   - progress の「  - 」で始まる行は、直前の日付行と同じ日の記録',
     '   - 作業完了の報告があるタスク → update-progress で進捗追記、必要ならステータスを完了に',
     '   - 新しい作業・課題が話題に出ていてタスク未登録 → add-task で新規追加',
     '   - 複数の変更がある場合は batch-update でまとめて更新',
-    '4. 変更があった場合のみ、変更サマリーをこのチャンネルに投稿する',
-    '5. 変更がなければ何も投稿しない',
+    '4. 変更があった場合は、変更サマリーを通常のテキストで出力する（このチャンネルに投稿される。send_message ツールは使わない）',
+    '5. 変更がなければ <internal>変更なし</internal> だけを出力する',
     '',
     '注意:',
-    '- conversations フォルダが空でも必ずエラーにせず続行する',
+    '- history-*.md が1つもない、または「取得失敗」「取得上限」と書かれている場合は、「変更なし」で済ませず、その旨を通常のテキストで出力する',
     '- 雑談やリアクションはスキップする',
     '- 迷ったら見逃す方に倒す（過検出よりまし）',
-    '- 進捗メモは「YYYY/MM/DD：内容」形式で記録する',
+    '- 進捗メモは「YYYY/MM/DD：内容」形式で、日付はログの投稿日を使う',
   ].join('\n');
 
   const jid = `dc:${REPORT_CHANNEL}`;
@@ -458,10 +484,7 @@ function seedDailyTaskScanTask(): void {
   if (existing) {
     const updates: Record<string, string> = {};
     // Patch prompt if outdated
-    if (
-      !existing.prompt.includes('過去7日間') ||
-      !existing.prompt.includes('/workspace/extra/discord_conversations/')
-    ) {
+    if (!existing.prompt.includes('history-*.md')) {
       updates.prompt = prompt;
     }
     // Patch chat_jid if REPORT_CHANNEL changed
@@ -1074,6 +1097,7 @@ async function main(): Promise<void> {
     queue,
     onProcess: (groupJid, proc, containerName, groupFolder) =>
       queue.registerProcess(groupJid, proc, containerName, groupFolder),
+    beforeTask: prepareTaskScan,
     sendMessage: async (jid, rawText) => {
       const channel = findChannel(channels, jid);
       if (!channel) {
