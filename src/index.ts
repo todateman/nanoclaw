@@ -459,11 +459,12 @@ function seedDailyTaskScanTask(): void {
     'Discordの会話ログを振り返り、タスク一覧の記録漏れを補ってください。',
     '',
     '手順:',
-    '1. get-all-tasks で現在の全タスク一覧（完了含む）を取得する',
+    '1. get-all-tasks で現在の全タスク一覧（完了含む）を取得し、最後の行まで読む',
     '2. /workspace/extra/discord_conversations/ の history-*.md をすべて読む',
     '   - この実行の直前にDiscordから取得して書き出したログ（チャンネルごとに1ファイル、取得期間は冒頭に記載）',
     '   - PCの停止中やメンテナンス中の投稿も含まれる',
-    '3. ログと各タスクの progress を照合し、記録されていないものだけを反映する:',
+    '3. ログの内容に対応するタスクを get-task で開いて progress と照合し、記録されていないものだけを反映する:',
+    '   - 記録先の選び方は CLAUDE.md の「既存タスクとの照合手順」に従い、タスクIDで指定する',
     '   - 投稿の多くはリアルタイム処理で記録済み。言い回しが違っても同じ内容は追記しない',
     '   - progress の「  - 」で始まる行は、直前の日付行と同じ日の記録',
     '   - 作業完了の報告があるタスク → update-progress で進捗追記、必要ならステータスを完了に',
@@ -484,7 +485,7 @@ function seedDailyTaskScanTask(): void {
   if (existing) {
     const updates: Record<string, string> = {};
     // Patch prompt if outdated
-    if (!existing.prompt.includes('history-*.md')) {
+    if (!existing.prompt.includes('タスクIDで指定する')) {
       updates.prompt = prompt;
     }
     // Patch chat_jid if REPORT_CHANNEL changed

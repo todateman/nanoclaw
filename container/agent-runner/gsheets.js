@@ -3,15 +3,26 @@
  * Google Sheets helper for NanoClaw task-bot
  *
  * Usage:
- *   SPREADSHEET_ID=<id> node /app/gsheets.js get-tasks
- *   SPREADSHEET_ID=<id> node /app/gsheets.js update-status "タスク名の一部" "完了"
- *   SPREADSHEET_ID=<id> node /app/gsheets.js add-task "タスク名" "カテゴリ" "優先度" "期限" "担当者"
+ *   SPREADSHEET_ID=<id> node /app/gsheets.js get-tasks | get-all-tasks
+ *   SPREADSHEET_ID=<id> node /app/gsheets.js get-task T0001 [T0002 ...]
+ *   SPREADSHEET_ID=<id> node /app/gsheets.js update-progress T0001 "YYYY/MM/DD：内容" [status]
+ *   SPREADSHEET_ID=<id> node /app/gsheets.js update-status T0001 "完了"
+ *   SPREADSHEET_ID=<id> node /app/gsheets.js add-task "タスク名" "カテゴリ" "優先度" "期限" "担当者" [--force]
  *
  * Credentials: /workspace/extra/gsheets/credentials.json (service account JSON)
  */
 
 import { google } from 'googleapis';
 import { readFileSync, existsSync } from 'fs';
+import {
+  DONE_STATUSES,
+  findRedirect,
+  findSimilar,
+  findTask,
+  formatTaskLine,
+  nextTaskId,
+  resolveTarget,
+} from './gsheets-match.js';
 
 // Column indices (0-based, matching the reference bot schema)
 const COL_ID = 0;
@@ -23,8 +34,6 @@ const COL_ASSIGNEE = 5;
 const COL_STATUS = 6;
 const COL_PROGRESS = 7;
 const COL_UPDATED_AT = 8;
-
-const DONE_STATUSES = ['完了', '中止', 'done', 'canceled', 'cancelled'];
 
 // Config
 const SPREADSHEET_ID = process.env.SPREADSHEET_ID;
@@ -122,7 +131,7 @@ async function getAllRows(spreadsheetId) {
   return response.data.values || [];
 }
 
-function parseRows(rows, { includeAll = false } = {}) {
+function parseRows(rows) {
   return rows
     .map((row, idx) => ({
       rowIndex: idx + 2,
@@ -136,130 +145,114 @@ function parseRows(rows, { includeAll = false } = {}) {
       progress: row[COL_PROGRESS] || '',
       updatedAt: row[COL_UPDATED_AT] || '',
     }))
-    .filter((t) => t.name && (includeAll || !DONE_STATUSES.includes(t.status)));
+    .filter((t) => t.name);
 }
 
-async function getTasks() {
-  const spreadsheetId = resolveSpreadsheetId();
-  const rows = await getAllRows(spreadsheetId);
-  console.log(JSON.stringify(parseRows(rows), null, 2));
+async function loadTasks(spreadsheetId) {
+  return parseRows(await getAllRows(spreadsheetId));
 }
 
-async function getAllTasks() {
-  const spreadsheetId = resolveSpreadsheetId();
-  const rows = await getAllRows(spreadsheetId);
-  console.log(JSON.stringify(parseRows(rows, { includeAll: true }), null, 2));
+async function listTasks({ includeAll }) {
+  const tasks = await loadTasks(resolveSpreadsheetId());
+  const shown = tasks.filter(
+    (t) => includeAll || !DONE_STATUSES.includes(t.status),
+  );
+  console.log(
+    `全${shown.length}件（ID | ステータス | 分類 | 優先度 | 期限 | 担当 | タスク名）。進捗の本文は get-task <ID> で確認する`,
+  );
+  for (const task of shown) console.log(formatTaskLine(tasks, task));
+}
+
+async function getTask(hints) {
+  const tasks = await loadTasks(resolveSpreadsheetId());
+  const found = hints.map((hint) => {
+    const { task, error } = findTask(tasks, hint);
+    if (error) return { error };
+    const target = resolveTarget(tasks, task);
+    const { rowIndex, ...fields } = task;
+    return target === task ? fields : { ...fields, recordTo: target.id };
+  });
+  console.log(JSON.stringify(found, null, 2));
+}
+
+function timestamp() {
+  const tz = process.env.TZ || 'Asia/Tokyo';
+  return new Date().toLocaleString('ja-JP', { timeZone: tz });
 }
 
 /**
- * Find the best matching row for a task hint.
- * Returns { matchRow, matchName } or null if no match.
+ * Turn one requested update into a write, updating the cached task so later
+ * updates in the same batch see it. Returns { data, message } or { error }.
  */
-function findTaskRow(rows, taskHint) {
-  // Stage 1: exact substring match
-  for (let i = 0; i < rows.length; i++) {
-    const name = rows[i][COL_TASK_NAME] || '';
-    if (name.includes(taskHint)) {
-      return { matchRow: i + 2, matchName: name };
+function planUpdate(tasks, { taskHint, progress, status }, now) {
+  const { task, error } = findTask(tasks, taskHint);
+  if (error) return { error };
+
+  const note = progress ? normalizeText(progress) : '';
+  let newStatus = status ? normalizeText(status) : '';
+  let target = task;
+  const notices = [];
+
+  if (note) {
+    target = resolveTarget(tasks, task, note);
+    if (target !== task) {
+      notices.push(
+        `↪ ${task.id} の記録先は ${target.id} のため、${target.id} に追記しました`,
+      );
+      if (newStatus) {
+        notices.push(
+          `  ステータスは変更していません。必要なら update-status ${target.id} で指定してください`,
+        );
+        newStatus = '';
+      }
     }
+  } else if (findRedirect(task.progress)) {
+    notices.push(
+      `  ${task.id} は ${findRedirect(task.progress)} に統合されたタスクです`,
+    );
   }
 
-  // Stage 2: word-overlap fuzzy search
-  const hintWords = taskHint
-    .toLowerCase()
-    .split(/[\s　]+/)
-    .filter(Boolean);
-  let bestScore = 0;
-  let bestRow = -1;
-  let bestName = '';
-  for (let i = 0; i < rows.length; i++) {
-    const name = (rows[i][COL_TASK_NAME] || '').toLowerCase();
-    let score = 0;
-    for (const word of hintWords) {
-      if (name.includes(word)) score++;
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      bestRow = i + 2;
-      bestName = rows[i][COL_TASK_NAME] || '';
-    }
-  }
+  if (note) target.progress = appendProgress(target.progress, note);
+  if (newStatus) target.status = newStatus;
 
-  if (bestScore === 0) return null;
-  console.error(
-    `あいまい検索でマッチ: "${taskHint}" → "${bestName}" (スコア: ${bestScore})`,
-  );
-  return { matchRow: bestRow, matchName: bestName };
-}
-
-async function updateStatus(taskHint, newStatus) {
-  newStatus = normalizeText(newStatus);
-  const spreadsheetId = resolveSpreadsheetId();
-  const rows = await getAllRows(spreadsheetId);
-
-  const match = findTaskRow(rows, taskHint);
-  if (!match) {
-    console.error(`タスクが見つかりません: "${taskHint}"`);
-    process.exit(1);
-  }
-
-  const sheets = await getSheets();
-  const tz = process.env.TZ || 'Asia/Tokyo';
-  const now = new Date().toLocaleString('ja-JP', { timeZone: tz });
-
-  await sheets.spreadsheets.values.update({
-    spreadsheetId,
-    range: `${SHEET_NAME}!G${match.matchRow}:I${match.matchRow}`,
-    valueInputOption: 'USER_ENTERED',
-    requestBody: {
-      // null leaves the progress column (H) untouched; '' would erase it
-      values: [[newStatus, null, now]],
-    },
-  });
-
-  console.log(`✅ "${match.matchName}" のステータスを "${newStatus}" に更新しました`);
-}
-
-async function updateProgress(taskHint, progressNote, newStatus) {
-  progressNote = normalizeText(progressNote);
-  const spreadsheetId = resolveSpreadsheetId();
-  const rows = await getAllRows(spreadsheetId);
-
-  const match = findTaskRow(rows, taskHint);
-  if (!match) {
-    console.error(`タスクが見つかりません: "${taskHint}"`);
-    process.exit(1);
-  }
-
-  const existingProgress = rows[match.matchRow - 2][COL_PROGRESS] || '';
-  const updatedProgress = appendProgress(existingProgress, progressNote);
-
-  const sheets = await getSheets();
-  const tz = process.env.TZ || 'Asia/Tokyo';
-  const now = new Date().toLocaleString('ja-JP', { timeZone: tz });
-
+  const row = target.rowIndex;
+  let data = null;
   if (newStatus) {
-    await sheets.spreadsheets.values.update({
-      spreadsheetId,
-      range: `${SHEET_NAME}!G${match.matchRow}:I${match.matchRow}`,
-      valueInputOption: 'USER_ENTERED',
-      requestBody: {
-        values: [[newStatus, updatedProgress, now]],
-      },
-    });
-  } else {
-    await sheets.spreadsheets.values.update({
-      spreadsheetId,
-      range: `${SHEET_NAME}!H${match.matchRow}:I${match.matchRow}`,
-      valueInputOption: 'USER_ENTERED',
-      requestBody: {
-        values: [[updatedProgress, now]],
-      },
-    });
+    // null leaves the progress column (H) untouched; '' would erase it
+    data = {
+      range: `${SHEET_NAME}!G${row}:I${row}`,
+      values: [[newStatus, note ? target.progress : null, now]],
+    };
+  } else if (note) {
+    data = {
+      range: `${SHEET_NAME}!H${row}:I${row}`,
+      values: [[target.progress, now]],
+    };
   }
 
   const statusMsg = newStatus ? ` (ステータス: ${newStatus})` : '';
-  console.log(`✅ "${match.matchName}" に進捗を追記しました${statusMsg}`);
+  notices.unshift(`✅ ${target.id} "${target.name}" を更新しました${statusMsg}`);
+  return { data, message: notices.join('\n') };
+}
+
+async function applyUpdates(updates) {
+  const spreadsheetId = resolveSpreadsheetId();
+  const tasks = await loadTasks(spreadsheetId);
+  const now = timestamp();
+  const plans = updates.map((update) => planUpdate(tasks, update, now));
+  const data = plans.map((p) => p.data).filter(Boolean);
+
+  if (data.length > 0) {
+    const sheets = await getSheets();
+    await sheets.spreadsheets.values.batchUpdate({
+      spreadsheetId,
+      requestBody: { valueInputOption: 'USER_ENTERED', data },
+    });
+  }
+
+  for (const plan of plans) console.log(plan.message ?? `⚠️ ${plan.error}`);
+  if (plans.some((p) => p.error)) process.exitCode = 1;
+  return data.length;
 }
 
 async function batchUpdate(updatesJson) {
@@ -276,69 +269,32 @@ async function batchUpdate(updatesJson) {
     process.exit(1);
   }
 
-  const spreadsheetId = resolveSpreadsheetId();
-  const rows = await getAllRows(spreadsheetId);
-  const sheets = await getSheets();
-  const tz = process.env.TZ || 'Asia/Tokyo';
-  const now = new Date().toLocaleString('ja-JP', { timeZone: tz });
-
-  const batchData = [];
-  const results = [];
-
-  for (const upd of updates) {
-    const match = findTaskRow(rows, upd.taskHint);
-    if (!match) {
-      results.push(`⚠️ "${upd.taskHint}" が見つかりませんでした`);
-      continue;
-    }
-
-    const existingProgress = rows[match.matchRow - 2][COL_PROGRESS] || '';
-    const updatedProgress = upd.progress
-      ? appendProgress(existingProgress, normalizeText(upd.progress))
-      : existingProgress;
-
-    if (upd.status) {
-      batchData.push({
-        range: `${SHEET_NAME}!G${match.matchRow}:I${match.matchRow}`,
-        values: [[upd.status, updatedProgress, now]],
-      });
-    } else if (upd.progress) {
-      batchData.push({
-        range: `${SHEET_NAME}!H${match.matchRow}:I${match.matchRow}`,
-        values: [[updatedProgress, now]],
-      });
-    }
-
-    // Update local rows cache so subsequent matches see the new progress
-    rows[match.matchRow - 2][COL_PROGRESS] = updatedProgress;
-    if (upd.status) rows[match.matchRow - 2][COL_STATUS] = upd.status;
-
-    const statusMsg = upd.status ? ` → ${upd.status}` : '';
-    results.push(`✅ "${match.matchName}"${statusMsg}`);
-  }
-
-  if (batchData.length > 0) {
-    await sheets.spreadsheets.values.batchUpdate({
-      spreadsheetId,
-      requestBody: {
-        valueInputOption: 'USER_ENTERED',
-        data: batchData,
-      },
-    });
-  }
-
-  for (const r of results) console.log(r);
-  console.log(`\n合計: ${batchData.length}件 更新`);
+  const count = await applyUpdates(updates);
+  console.log(`\n合計: ${count}件 更新`);
 }
 
-async function addTask(name, category, priority, dueDate, assignee) {
+async function addTask(name, category, priority, dueDate, assignee, force) {
   name = normalizeText(name);
   category = normalizeText(category);
   const spreadsheetId = resolveSpreadsheetId();
-  const rows = await getAllRows(spreadsheetId);
-  const newId = `T${String(rows.length + 1).padStart(4, '0')}`;
-  const tz = process.env.TZ || 'Asia/Tokyo';
-  const now = new Date().toLocaleString('ja-JP', { timeZone: tz });
+  const tasks = await loadTasks(spreadsheetId);
+
+  const similar = force ? [] : findSimilar(tasks, name);
+  if (similar.length > 0) {
+    console.error(
+      [
+        `追加していません。"${name}" と似たタスクがあります:`,
+        ...similar.map((t) => '  ' + formatTaskLine(tasks, t)),
+        'get-task で内容を確認し、同じ作業なら update-progress でそのタスクに追記してください。',
+        '明らかに別の作業の場合だけ、同じ add-task に --force を付けて追加してください。',
+      ].join('\n'),
+    );
+    process.exitCode = 1;
+    return;
+  }
+
+  const newId = nextTaskId(tasks);
+  const now = timestamp();
 
   const sheets = await getSheets();
   await sheets.spreadsheets.values.append({
@@ -370,25 +326,33 @@ const [, , command, ...args] = process.argv;
 
 try {
   if (command === 'get-tasks') {
-    await getTasks();
+    await listTasks({ includeAll: false });
   } else if (command === 'get-all-tasks') {
-    await getAllTasks();
+    await listTasks({ includeAll: true });
+  } else if (command === 'get-task') {
+    if (args.length === 0) {
+      console.error('Usage: gsheets.js get-task <task-id> [task-id ...]');
+      process.exit(1);
+    }
+    await getTask(args);
   } else if (command === 'update-status') {
     const [taskHint, newStatus] = args;
     if (!taskHint || !newStatus) {
-      console.error('Usage: gsheets.js update-status <task-hint> <status>');
+      console.error('Usage: gsheets.js update-status <task-id> <status>');
       process.exit(1);
     }
-    await updateStatus(taskHint, newStatus);
+    await applyUpdates([{ taskHint, status: newStatus }]);
   } else if (command === 'update-progress') {
     const [taskHint, progressNote, newStatus] = args;
     if (!taskHint || !progressNote) {
       console.error(
-        'Usage: gsheets.js update-progress <task-hint> <progress-note> [new-status]',
+        'Usage: gsheets.js update-progress <task-id> <progress-note> [new-status]',
       );
       process.exit(1);
     }
-    await updateProgress(taskHint, progressNote, newStatus || null);
+    await applyUpdates([
+      { taskHint, progress: progressNote, status: newStatus },
+    ]);
   } else if (command === 'batch-update') {
     const [updatesJson] = args;
     if (!updatesJson) {
@@ -399,17 +363,20 @@ try {
     }
     await batchUpdate(updatesJson);
   } else if (command === 'add-task') {
-    const [name, category, priority, dueDate, assignee] = args;
+    const force = args.includes('--force');
+    const [name, category, priority, dueDate, assignee] = args.filter(
+      (a) => a !== '--force',
+    );
     if (!name) {
       console.error(
-        'Usage: gsheets.js add-task <n> [category] [priority] [due-date] [assignee]',
+        'Usage: gsheets.js add-task <name> [category] [priority] [due-date] [assignee] [--force]',
       );
       process.exit(1);
     }
-    await addTask(name, category, priority, dueDate, assignee);
+    await addTask(name, category, priority, dueDate, assignee, force);
   } else {
     console.error(
-      '\u30b3\u30de\u30f3\u30c9: get-tasks | get-all-tasks | update-status | update-progress | batch-update | add-task',
+      '\u30b3\u30de\u30f3\u30c9: get-tasks | get-all-tasks | get-task | update-status | update-progress | batch-update | add-task',
     );
     process.exit(1);
   }

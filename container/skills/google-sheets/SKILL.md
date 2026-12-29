@@ -19,72 +19,56 @@ fi
 ### タスク一覧取得
 
 ```bash
-SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js get-tasks
+SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js get-tasks       # 完了・中止を除く
+SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js get-all-tasks   # 全件（既存タスクとの照合に使う）
 ```
 
-JSON配列を返す。完了・中止タスクは除外される。
+1タスク1行で返す: `ID | ステータス | 分類 | 優先度 | 期限 | 担当 | タスク名 | 最終記録 日付`。
+出力が切れないように進捗の本文は含まない。全行を読むこと。
 
-### タスク一覧取得（全件、完了・中止含む）
+- `→ 記録先は T0000`: 利用者が進捗欄で統合先を指定している。T0000 に記録する
+- `→ 新シーズンは T0000`: 同名の新しい年度のタスクがある
+
+### タスクの詳細
 
 ```bash
-SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js get-all-tasks
+SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js get-task T0001 T0002
 ```
 
-全タスクをJSON配列で返す。既存タスクとの照合に使用する。
+進捗の本文を含むJSON配列を返す。`recordTo` がある場合はそのタスクに記録する。
 
-JSON配列を返す。各要素:
-- `id` — タスクID (例: T0001)
-- `name` — タスク名
-- `category` — カテゴリ
-- `priority` — 優先度 (高/中/低)
-- `dueDate` — 期限 (YYYY-MM-DD)
-- `assignee` — 担当者
-- `status` — ステータス (未着手/進行中/完了/中止)
-- `progress` — 進捗メモ（改行区切り時系列）
-- `updatedAt` — 最終更新日時
-
-### ステータス更新
-
-```bash
-SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js update-status "タスク名の一部" "新ステータス"
-```
-
-有効なステータス: `未着手` / `進行中` / `完了` / `中止`
-
-タスク名はあいまい検索対応（部分一致→単語スコア順）。
+ステータス: `未着手` / `進行中` / `完了` / `中止`
 
 ### 進捗の追記（推奨）
 
 ```bash
-SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js update-progress "タスク名の一部" "YYYY/MM/DD：進捗内容" ["新ステータス"]
+SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js update-progress T0001 "YYYY/MM/DD：進捗内容" ["新ステータス"]
 ```
 
+- タスクはIDで指定する。名前の一部でも指定できるが、1件に絞れないときはエラーになり候補が表示される
 - 進捗メモ（H列）の既存内容に改行で追記する
 - 同じ日付の進捗は自動でまとめる（2件目以降は日付を省いた「  - 」の箇条書き）。渡す内容には今まで通り日付を付ける
 - ステータスは省略可（省略時はステータス変更なし、進捗のみ追記）
 - 更新日時（I列）は自動的に現在時刻に更新される
+- 記録先が別のタスクの場合は自動でそちらに追記し、`↪` で知らせる（このときステータスは変更しない）
 
-例:
+### ステータス更新
+
 ```bash
-# 進捗追記のみ
-SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js update-progress "ハブ剛性" "2026/03/07：組込完了"
-
-# 進捗追記 + ステータス変更
-SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js update-progress "ハブ剛性" "2026/03/07：組込完了" "完了"
+SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js update-status T0001 "完了"
 ```
 
 ### 一括更新
 
 ```bash
 SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js batch-update '[
-  {"taskHint":"ハブ剛性","progress":"2026/03/07：組込完了","status":"完了"},
-  {"taskHint":"カメラ","progress":"2026/01/31：カメラ設置完了"}
+  {"taskHint":"T0001","progress":"2026/03/07：組込完了","status":"完了"},
+  {"taskHint":"T0002","progress":"2026/01/31：カメラ設置完了"}
 ]'
 ```
 
 - JSON配列で複数のタスク更新を1回のAPI呼び出しで実行する
-- 各要素: `taskHint`（必須）, `progress`（任意）, `status`（任意）
-- Sheets batchUpdate APIを使用するため、個別呼び出しより高速
+- 各要素: `taskHint`（必須、タスクID）, `progress`（任意）, `status`（任意）
 
 ### タスク追加
 
@@ -94,6 +78,8 @@ SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js add-task "タスク名" "�
 
 優先度: `高` / `中` / `低`
 期限: `YYYY-MM-DD` 形式、省略可
+
+似たタスクがあると追加せずに候補を表示する。同じ作業なら候補に追記し、明らかに別の作業の場合だけ `--force` を付ける。
 
 ## スプレッドシートの列構成
 

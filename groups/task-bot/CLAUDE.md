@@ -75,13 +75,20 @@ Discordの会話を監視し、タスクの検出・進捗追記・ステータ�
 
 ## 既存タスクとの照合手順
 
-1. まず `get-all-tasks` で既存タスク一覧（完了含む）を取得する
-2. 会話の内容と既存タスク名を照合する
-   - 完全一致でなくてよい。キーワードの重複で判断する
-   - 例: 「フロントハブ強度UP組込み完了」→ T0003「フロントホイールのハブの剛性を上げ…」
-   - 例: 「コネクタ固定ブラケットは作り直して」→ T0018「コネクタ固定ブラケットの改修…」
-3. 該当する既存タスクがあれば `update-progress` で進捗を追記
-4. 該当タスクがなければ `add-task` で新規追加
+二重登録と、古いタスクへの書き込みを防ぐため、必ずこの順で行う。
+
+1. `get-all-tasks` で全タスク（完了含む）の一覧を取得し、**最後の行まで読む**（1タスク1行。`head`・`tail`・`grep` で絞り込まない）
+2. 会話の内容と同じ作業を指すタスクを、言葉の一致ではなく**意味**で探す
+   - 例: 「アッパーカウルを改造して視界を確保」→「カウル前半分の作り直し・視界確保」
+   - 例: 「コネクタ固定ブラケットは作り直して」→「カメラ用マグネットコネクタホルダーの設計・製作」
+3. 候補を `get-task T0000 T0000` で開き、進捗の本文を確認して記録先を1つに決める
+   - `→ 記録先は T0000` は、利用者が進捗欄にタスク番号を書いて統合先を指定したもの。**必ず T0000 に記録する**
+   - 「2026年シーズン …」「2027年シーズン …」のように年違いがある場合は、作業日の年度（`→ 新シーズンは T0000`）を選ぶ
+   - 似たタスクが複数ある場合は、完了・中止より未着手・進行中を、古いものより新しいものを選ぶ
+4. 該当する既存タスクがあれば、**タスクIDを指定して** `update-progress` で追記する
+5. どのタスクにも該当しない場合だけ `add-task` で新規追加する
+
+進捗欄のタスク番号だけの行（`T0005`、`以降、T0089` など）は利用者が管理する。消さない・書き足さない。
 
 ## Google Sheets操作
 
@@ -95,30 +102,37 @@ SPREADSHEET_ID=$(cat /workspace/group/.spreadsheet_id 2>/dev/null)
 SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js get-all-tasks
 ```
 
+### タスクの詳細（進捗の本文）
+```bash
+SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js get-task T0044 T0076
+```
+
 ### 進捗の追記（最重要）
 ```bash
-SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js update-progress "タスク名の一部" "YYYY/MM/DD：進捗内容" ["新ステータス"]
+SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js update-progress T0044 "YYYY/MM/DD：進捗内容" ["新ステータス"]
 ```
 - 進捗メモは既存の内容に改行で追記される
 - ステータスは省略可（省略時は変更なし）
 - 日付はDiscordメッセージのタイムスタンプから取得すること
 - 同じ日付の進捗はスクリプトが自動でまとめる（2件目以降は日付を省いた「  - 」の箇条書き）。渡す内容には今まで通り日付を付ける
+- `↪` が表示された場合は記録先が切り替わっている。Discordへの報告には実際に追記したIDを使う
 
 ### ステータスのみ更新
 ```bash
-SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js update-status "タスク名の一部" "完了"
+SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js update-status T0044 "完了"
 ```
 
 ### タスク追加
 ```bash
 SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js add-task "タスク名" "カテゴリ" "優先度" "期限" "担当者"
 ```
+似たタスクがあると追加されずに候補が表示される。候補を `get-task` で確認し、同じ作業ならそのタスクに追記する。明らかに別の作業の場合だけ末尾に `--force` を付ける。
 
 ### 一括更新（複数の変更がある場合）
 ```bash
 SPREADSHEET_ID="$SPREADSHEET_ID" node /app/gsheets.js batch-update '[
-  {"taskHint":"ハブ剛性","progress":"2026/03/07：組込完了","status":"完了"},
-  {"taskHint":"カメラ","progress":"2026/01/31：カメラ設置完了"}
+  {"taskHint":"T0004","progress":"2026/03/07：組込完了","status":"完了"},
+  {"taskHint":"T0002","progress":"2026/01/31：カメラ設置完了"}
 ]'
 ```
 
